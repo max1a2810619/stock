@@ -971,9 +971,7 @@ function evaluateStrategy(ctx) {
   }
   // ==================== 3成 / 5成 / 8成 ====================
   else {
-    if (level > maxCap) {
-      extraNotes.push(`⚠️ 目前持股 ${level} 成已高於大盤建議上限（${maxCap} 成），反彈請留意分批減碼降風險。`);
-    }
+    // 超過大盤上限的減碼在主判定後統一處理（見下方），不再只跳提醒
 
     // 1. 優先檢查破線減碼 / 停利
     if (ctx.below60 >= 3 && maBear && level === 3) {
@@ -1072,6 +1070,36 @@ function evaluateStrategy(ctx) {
         : `尚未觸發下一階加碼或減碼條件，防守點設在 ${fmt(stopObj.price)} 元（${stopObj.label}）。`;
       if (level === 8) nextAdd = '已達最高水位 8 成，不再加碼';
     }
+  }
+
+  // ==================== 大盤上限減碼（鐵律） ====================
+  // 目前水位超過大盤上限時，建議直接減到上限，不只提醒。
+  // 優先序：破線／停損等更強規則若已把目標降到上限以下（或剛好上限），保留該指令；
+  // 其餘續抱／加碼／乖離續抱、甚至只減一部分仍高於上限的停利（如空頭 8→5），
+  // 一律改為減碼至上限。
+  if (maReady && level > maxCap && targetLv > maxCap) {
+    const regimeLabel = regime === 'bull' ? '多頭' : (regime === 'chop' ? '震盪' : '空頭');
+    const sellLv = level - maxCap;
+    const topSup = supportsBelow[0];
+    const def = pickValidStop(close, [
+      ...(topSup ? [{ val: topSup.val, label: topSup.key }] : []),
+      { val: low20, label: '近20日低點' },
+      { val: prevLow, label: '前日低點' }
+    ]);
+    const nextCapHint = maxCap === 3
+      ? '等大盤位階轉強、上限提高至 5 成（震盪）或 8 成（多頭）'
+      : '等大盤轉多頭、上限提高至 8 成';
+    signal = 'sell'; targetLv = maxCap;
+    lastPlan = null; // 減碼指令不畫買進區
+    title = `🔻 超過大盤上限，減碼至 ${maxCap} 成（賣 ${sellLv} 成）`;
+    desc = `目前持有 ${level} 成，已超過${regimeLabel}大盤水位上限 ${maxCap} 成。依紀律先賣 ${sellLv} 成降回上限、降低曝險`
+      + (biasOverheat ? `；且與 30T 乖離達 +${bias30.toFixed(1)}% 偏高，更應趁強減碼而非續抱超額部位` : '')
+      + `。剩餘 ${maxCap} 成守好防守價 ${fmt(def.price)} 元（${def.label}），減碼完成前暫不買進、不加碼。`;
+    buyRange = `暫不買進；先減碼 ${sellLv} 成至上限 ${maxCap} 成`;
+    cancelCond = `水位未降回上限 ${maxCap} 成前不買進、不加碼`;
+    stopText = `${fmt(def.price)} 元（剩餘 ${maxCap} 成守${def.label}）`;
+    stopObj = def;
+    nextAdd = `${nextCapHint}，且股價站穩均線、乖離降回 +${ADD_BIAS_CAP}% 內等條件都通過後，再評估加碼`;
   }
 
   return {
