@@ -325,6 +325,7 @@
       <div class="tech-item"><span class="tech-k">MACD（DIF / 9 / OSC）</span><span id="tMacd" class="tech-v">—</span></div>
       <div class="tech-item"><span class="tech-k">量能＆近 20 日低點</span><span id="tVol" class="tech-v">—</span></div>
       <div class="tech-item" style="grid-column:1/-1"><span class="tech-k">連續破線天數（30T / 45T / 60T）</span><span id="tBelow" class="tech-v">—</span></div>
+      <div class="tech-item" style="grid-column:1/-1"><span class="tech-k">站上三線天數／近 20・60 日漲幅／60T 乖離（追高檢查）</span><span id="tTrend" class="tech-v">—</span></div>
     </div>
   </section>
 
@@ -403,6 +404,13 @@
       <div class="m-field"><label for="mBelow30">破 30T 天數</label><input id="mBelow30" type="number" step="1" min="0" inputmode="numeric" placeholder="未知"></div>
       <div class="m-field"><label for="mBelow45">破 45T 天數</label><input id="mBelow45" type="number" step="1" min="0" inputmode="numeric" placeholder="未知"></div>
       <div class="m-field"><label for="mBelow60">破 60T 天數</label><input id="mBelow60" type="number" step="1" min="0" inputmode="numeric" placeholder="未知"></div>
+    </div>
+
+    <div class="m-sec">追高檢查（留空＝未知，不推定站久或漲多）</div>
+    <div class="m-grid-3">
+      <div class="m-field"><label for="mDaysAbove">連續站上三線天數</label><input id="mDaysAbove" type="number" step="1" min="0" inputmode="numeric" placeholder="未知"></div>
+      <div class="m-field"><label for="mRet20">近 20 日漲幅 %</label><input id="mRet20" type="number" step="0.1" inputmode="decimal" placeholder="未知"></div>
+      <div class="m-field"><label for="mRet60">近 60 日漲幅 %</label><input id="mRet60" type="number" step="0.1" inputmode="decimal" placeholder="未知"></div>
     </div>
 
     <div class="m-sec">量能與動能</div>
@@ -685,6 +693,13 @@ function buildContextFromBars(code,name,bars){
       if(m===null)break; if(closes[k]<m)c++; else break;}
     return c;
   }
+  /* 追高檢查：連續站上三線天數、近 20/60 日漲幅（剛站上 vs 站很久漲一大段） */
+  let daysAboveAll=0;
+  for(let k=i;k>=0;k--){const a=calcSMA(closes,k,30),b=calcSMA(closes,k,45),c=calcSMA(closes,k,60);
+    if(a===null||b===null||c===null)break;
+    if(closes[k]>a&&closes[k]>b&&closes[k]>c)daysAboveAll++;else break;}
+  const ret20=i>=20?((closes[i]/closes[i-20])-1)*100:null;
+  const ret60=i>=60?((closes[i]/closes[i-60])-1)*100:null;
   const low20=Math.min.apply(null,bars.slice(-20).map(b=>b.low));
   const pRange=p.high-p.low,pLower=Math.min(p.open,p.close)-p.low;
   const tRange=r.high-r.low,tLower=Math.min(r.open,r.close)-r.low;
@@ -706,6 +721,7 @@ function buildContextFromBars(code,name,bars){
     vol10Lots:vol10?Math.round(vol10/1000):null,
     volAbove10:vol10?r.volume>vol10:null,
     below30:consecBelow(30),below45:consecBelow(45),below60:consecBelow(60),
+    daysAboveAll,ret20,ret60,
     recent5:bars.slice(-5).reverse(),bars
   };
 }
@@ -733,9 +749,34 @@ function evaluateStrategy(ctx) {
   const alignClass = !maReady ? 'slate' : (maBull ? 'bull' : (maBear ? 'bear' : 'warn'));
 
   const bias30 = ma30 ? ((close - ma30) / ma30) * 100 : null;
-  /* 加碼乖離上限：1→3、3→5 與 0 成不追高一致，乖離 > +8% 只續抱不追加 */
+  const bias60 = ma60 ? ((close - ma60) / ma60) * 100 : null;
+  /* 加碼乖離上限：1→3、3→5、5→8 與 0 成不追高一致，乖離 > +8% 只續抱不追加 */
   const ADD_BIAS_CAP = 8;
   const biasOverheat = bias30 !== null && bias30 > ADD_BIAS_CAP;
+  /* 晚段追高檢查（2412 中華電案例）：只看 30T 乖離會漏掉「站三線很久、已漲一大段」。
+     剛站上三線（天數少、漲幅未失控）才右側切入／追加；站久或漲多改等回測 30T 守住。
+     手動模式天數/漲幅未知（null）不推定，只用可算的 60T 乖離極端值把關。 */
+  const daysAboveAll = (ctx.daysAboveAll === null || ctx.daysAboveAll === undefined) ? null : ctx.daysAboveAll;
+  const ret20 = (ctx.ret20 === null || ctx.ret20 === undefined) ? null : ctx.ret20;
+  const ret60 = (ctx.ret60 === null || ctx.ret60 === undefined) ? null : ctx.ret60;
+  const lateStage = maReady && (
+    (daysAboveAll !== null && daysAboveAll >= 20 && bias60 !== null && bias60 >= 6) ||
+    (daysAboveAll !== null && daysAboveAll >= 10 && ret20 !== null && ret20 >= 12) ||
+    (ret20 !== null && ret20 >= 18) ||
+    (bias60 !== null && bias60 >= 12) ||
+    (daysAboveAll !== null && daysAboveAll >= 10 && ret60 !== null && ret60 >= 30)
+  );
+  /* 回測守住確認：今日低點已貼近 30T（1.5% 內）、收盤守在 30T 上且收紅，才算測過支撐；
+     只是從高點跌一天、還沒測到 30T，不算回測買點。OHLC 未知時不推定。 */
+  const pullbackHeld = (ma30 && low !== null && low !== undefined && open !== null && open !== undefined)
+    ? (low <= ma30 * 1.015 && close >= ma30 && close > open) : null;
+  const lateBlocked = lateStage && pullbackHeld !== true;
+  const lateReason = lateStage
+    ? '已連續站上三線 ' + (daysAboveAll === null ? '多日' : daysAboveAll + ' 個交易日')
+      + '，60T 乖離 ' + (bias60 === null ? '—' : (bias60 >= 0 ? '+' : '') + bias60.toFixed(1) + '%')
+      + (ret20 === null ? '' : '、近 20 日 ' + (ret20 >= 0 ? '+' : '') + ret20.toFixed(1) + '%')
+      + (ret60 === null ? '' : '、近 60 日 ' + (ret60 >= 0 ? '+' : '') + ret60.toFixed(1) + '%')
+    : '';
   const addBiasPrice = ma30 ? roundToTick(ma30 * (1 + ADD_BIAS_CAP / 100), isEtf) : null;
   const zone = !maReady ? 'ZONE_NONE'
     : (close < ma30 ? 'ZONE_BELOW_30' : (resistancesAbove.length > 0 ? 'ZONE_BETWEEN' : 'ZONE_ABOVE_ALL'));
@@ -756,12 +797,15 @@ function evaluateStrategy(ctx) {
 
   // 建構 BUY 掛單區間，並自我驗證 stopPrice < buyLow <= close <= buyHigh < chaseLimit
   let lastPlan = null;
-      function buildBuyPlan(stopCand) {
+  /* maxBuy：買區上緣上限，避免乖離已接近 +8% 時買區再往上 +2%、取消線再 +4% 變相追高 */
+  function buildBuyPlan(stopCand, maxBuy) {
     let buyLow = roundToTick(Math.max(close * 0.985, low || close), isEtf);
     if (buyLow > close) buyLow = roundToTick(close, isEtf);
     let buyHigh = roundToTick(close * 1.02, isEtf);
-    if (buyHigh < close) buyHigh = stepUpTick(close, isEtf);
+    if (maxBuy && isFinite(maxBuy)) buyHigh = Math.min(buyHigh, roundToTick(maxBuy, isEtf));
+    if (buyHigh < buyLow) buyHigh = buyLow;
     let chaseLimit = roundToTick(close * 1.04, isEtf);
+    if (maxBuy && isFinite(maxBuy)) chaseLimit = Math.min(chaseLimit, stepUpTick(roundToTick(maxBuy, isEtf), isEtf));
     if (chaseLimit <= buyHigh) chaseLimit = stepUpTick(buyHigh, isEtf);
 
     let stopObj = pickValidStop(buyLow, stopCand);
@@ -772,7 +816,11 @@ function evaluateStrategy(ctx) {
       }
     }
     lastPlan = { buyLow, buyHigh, chaseLimit, stopObj };
-        return lastPlan;
+    /* 防守距買區太近（<2%）容易被盤中假破洗掉：明示以收盤破防守為退守依據 */
+    if (stopObj.price && buyLow && (buyLow - stopObj.price) / buyLow < 0.02) {
+      extraNotes.push('⚠️ 防守價距買區下緣不到 2%，盤中假破機率高：以「收盤」跌破防守價為退守依據，盤中一破就砍容易被洗掉；若不想被洗，等拉回防守附近再買。');
+    }
+    return lastPlan;
   }
 
   // 鐵律 B：只列尚未突破的上方壓力
@@ -788,7 +836,7 @@ function evaluateStrategy(ctx) {
   const tp20 = ma30 ? roundToTick(ma30 * 1.20, isEtf) : null;
   let tpText = '';
   if (maBull && zone === 'ZONE_ABOVE_ALL') {
-    tpText = `達 8 成後看 30T 正乖離 +15%～+20%（${fmt(tp15)}～${fmt(tp20)}）先鎖 3 成；破線依序退守 30T(${fmt(roundToTick(ma30, isEtf))}) → 45T(${fmt(roundToTick(ma45, isEtf))}) → 60T(${fmt(roundToTick(ma60, isEtf))})`;
+    tpText = `達 8 成後看 30T 正乖離：+15%（${fmt(tp15)}）警戒不追加、+20%（${fmt(tp20)}）先鎖 3 成；破線依序退守 30T(${fmt(roundToTick(ma30, isEtf))}) → 45T(${fmt(roundToTick(ma45, isEtf))}) → 60T(${fmt(roundToTick(ma60, isEtf))})`;
   } else if (maReady) {
     tpText = `目前非多頭排列，先觀察上方壓力（${resStr}）與下方支撐（${supStr}）；待未來轉多並達 8 成後，再看 30T 正乖離 +15%～+20% 分批停利`;
   } else {
@@ -831,7 +879,7 @@ function evaluateStrategy(ctx) {
   else if (level === 0) {
     if (zone === 'ZONE_BELOW_30') {
       if (ctx.prevLongShadow === true && bullHold && ctx.oscShrink === true) {
-        const plan = buildBuyPlan([{ val: prevLow, label: '前日低點' }, { val: low20, label: '近20日低點' }]);
+        const plan = buildBuyPlan([{ val: prevLow, label: '前日低點' }, { val: low20, label: '近20日低點' }], ma30 * 1.02);
         const riskPct = (((plan.stopObj.price - close) / close) * 100).toFixed(1);
         signal = 'buy'; targetLv = 1;
         title = '🎯 確認止跌！可進場「試單 1 成」';
@@ -839,7 +887,7 @@ function evaluateStrategy(ctx) {
         buyRange = `${fmt(plan.buyLow)} ～ ${fmt(plan.buyHigh)} 元（限價單）`;
         cancelCond = `明早開盤破 ${fmt(roundToTick(low, isEtf))} 元（轉弱），或跳空逾 ${fmt(plan.chaseLimit)} 元（+4%不追高）`;
         stopText = `${fmt(plan.stopObj.price)} 元（死守${plan.stopObj.label}，距現價約 ${riskPct}%）`;
-        nextAdd = `買進後帶量站上 45T（${fmt(ma45Tick)} 元）、30T 走平上彎且 MACD 偏多再加碼至 3 成（只站上 30T 不加碼）`;
+        nextAdd = `買進後站上 45T（${fmt(ma45Tick)} 元）、30T 走平上彎且 MACD 偏多再加碼至 3 成（只站上 30T 不加碼）`;
       } else if (ctx.todayLongShadow === true) {
         const mid = roundToTick((open + close) / 2, isEtf);
         const tLow = roundToTick(low, isEtf);
@@ -849,7 +897,7 @@ function evaluateStrategy(ctx) {
         buyRange = `明日確認守穩 ${fmt(tLow)} 且收紅站上 ${fmt(mid)} 再尾盤試單`;
         cancelCond = `明日貫破今日低點 ${fmt(tLow)} 元直接放棄`;
         stopText = `若確認進場，停損死守 ${fmt(tLow)} 元`;
-        nextAdd = `試單後帶量站上 45T（${fmt(ma45Tick)} 元）再考慮加碼至 3 成（只站上 30T 不加碼）`;
+        nextAdd = `試單後站上 45T（${fmt(ma45Tick)} 元）再考慮加碼至 3 成（只站上 30T 不加碼）`;
       } else {
         signal = 'hold'; targetLv = 0;
         title = '🛑 維持 0 成觀望，暫不伸手接刀';
@@ -872,18 +920,40 @@ function evaluateStrategy(ctx) {
       nextAdd = `帶量站穩 ${nearestRes.key}（${fmt(nearestRes.tick)} 元）轉強`;
     } else {
       // ZONE_ABOVE_ALL
-      if (bias30 >= 0 && bias30 <= 4 && ctx.ma30FlatOrUp === true && (ctx.macdBull === true || ctx.oscShrink === true)) {
+      if (bias30 >= 0 && bias30 <= 4 && ctx.ma30FlatOrUp === true && (ctx.macdBull === true || ctx.oscShrink === true) && !lateBlocked) {
         const plan = buildBuyPlan([
           { val: supportsBelow[0]?.val, label: supportsBelow[0]?.key || '下方均線' },
           { val: low20, label: '近20日低點' }
-        ]);
+        ], ma30 * 1.05);
         signal = 'buy'; targetLv = 1;
-        title = '📈 已站上三線且乖離不大，可右側切入「試單 1 成」';
-        desc = `股價站上全部三條均線且與 30T 乖離僅 +${bias30.toFixed(1)}%，30T 走平上彎，可先右側切入 1 成建立底倉。`;
+        title = lateStage
+          ? '📈 站上三線已久，但回測 30T 守住收紅，可試單 1 成'
+          : (daysAboveAll === null
+            ? '📈 已站上三線且乖離不大，可右側切入「試單 1 成」（未填站上天數，未做晚段檢查）'
+            : '📈 剛站上三線且乖離不大，可右側切入「試單 1 成」');
+        desc = lateStage
+          ? `${lateReason}，本屬晚段不追；但今日低點已回測 30T（${fmt(ma30Tick)}）附近並守住收紅，屬回測買點而非追高，可先試單 1 成，收盤破 30T 就退。`
+          : `股價站上全部三條均線且與 30T 乖離僅 +${bias30.toFixed(1)}%`
+            + (daysAboveAll === null ? '' : `、連續站上三線 ${daysAboveAll} 個交易日（非站久晚段）`)
+            + `，30T 走平上彎，可先右側切入 1 成建立底倉。`;
         buyRange = `${fmt(plan.buyLow)} ～ ${fmt(plan.buyHigh)} 元（限價單）`;
         cancelCond = `明早開低破 ${fmt(plan.stopObj.price)} 元或跳空逾 ${fmt(plan.chaseLimit)} 元取消`;
         stopText = `${fmt(plan.stopObj.price)} 元（${plan.stopObj.label}防守）`;
-        nextAdd = `站穩後量增轉強且大盤允許（上限 ${maxCap} 成），再逐步加至 3 成`;
+        nextAdd = `站穩 45T（${fmt(ma45Tick)} 元）＋30T 走平上彎＋MACD 偏多且大盤允許（上限 ${maxCap} 成），再逐步加至 3 成（只站上 30T 不加碼）`;
+      } else if (lateBlocked && bias30 >= 0 && bias30 <= 8) {
+        /* 站三線很久／漲一大段：30T 乖離小只是均線追上來，不是買點剛出現 */
+        const topSup = supportsBelow[0];
+        const def = pickValidStop(close, [
+          ...(topSup ? [{ val: topSup.val, label: topSup.key }] : []),
+          { val: low20, label: '近20日低點' }
+        ]);
+        signal = 'watch'; targetLv = 0;
+        title = '👀 已站上三線很久（晚段），等回測 30T 守住再試單，不追';
+        desc = `${lateReason}。與 30T 乖離雖僅 +${bias30.toFixed(1)}%，那是漲多後均線追上來、買點早就過了，現在切入是追高不是右側切入。等拉回回測 30T（${fmt(ma30Tick)}）附近、低點貼近 30T 且收紅守住，再試單 1 成；回測若收盤破 30T 就放棄。`;
+        buyRange = `不追高；等回測 30T（${fmt(ma30Tick)}～${fmt(roundToTick(ma30 * 1.02, isEtf))}）守住收紅再試單 1 成`;
+        cancelCond = '未回測 30T 守住前不進場；回測收盤破 30T 直接放棄';
+        stopText = `若回測確認進場，停損守 ${fmt(def.price)} 元（${def.label}）`;
+        nextAdd = `回測 30T（${fmt(ma30Tick)} 元）守住收紅才試單 1 成，之後站穩 45T 再評估加碼`;
       } else {
         const topSup = supportsBelow[0];
         signal = 'watch'; targetLv = 0;
@@ -905,6 +975,18 @@ function evaluateStrategy(ctx) {
       cancelCond = '已觸發停損條件';
       stopText = `已跌破近20日低點 ${fmt(roundToTick(low20, isEtf))} 元`;
       nextAdd = '清倉後重新等待底部止跌結構';
+    } else if (ctx.below60 >= 3 || (ctx.below45 >= 3 && ctx.macdBull === false)) {
+      /* 試單退守：破 60T 連 3 日，或破 45T 連 3 日且 MACD 死叉，試單已失敗。
+         必須排在「低於均價不攤平」之前，否則虧損中破線還會被叫續抱。未知天數不觸發。 */
+      signal = 'sell'; targetLv = 0;
+      title = ctx.below60 >= 3
+        ? '🚨 連 3 日收盤破 60T，試單失敗停損清倉（1成 → 0成）'
+        : '🚨 連 3 日破 45T 且 MACD 死叉，試單失敗停損清倉（1成 → 0成）';
+      desc = '試單部位已跌破中期防守，依紀律出場收回資金，絕不凹單攤平；等重新站回均線或出現底部止跌結構再試。';
+      buyRange = '禁止買進與攤平';
+      cancelCond = '已觸發停損條件';
+      stopText = ctx.below60 >= 3 ? `已跌破 60T（${fmt(ma60Tick)} 元）` : `已跌破 45T（${fmt(ma45Tick)} 元）`;
+      nextAdd = '清倉後重新等待底部止跌結構，或站回三線再試單';
     } else if (isUnderwater) {
       signal = 'hold'; targetLv = 1;
       title = '🛡️ 帳面仍低於均價，嚴守紀律不向下攤平（續抱 1 成）';
@@ -912,7 +994,7 @@ function evaluateStrategy(ctx) {
       buyRange = '帳面虧損中，嚴禁向下攤平';
       nextAdd = close > ma45
         ? `等股價站回平均成本（${fmt(avgCost)} 元）以上、站穩 30T 且 MACD 偏多再評估加碼至 3 成`
-        : `等股價站回成本 ${fmt(avgCost)} 且帶量站上 45T（${fmt(ma45Tick)} 元）後再評估加碼至 3 成（只站上 30T 不加碼）`;
+        : `等股價站回成本 ${fmt(avgCost)} 且站上 45T（${fmt(ma45Tick)} 元）後再評估加碼至 3 成（只站上 30T 不加碼）`;
     } else if (biasOverheat && zone !== 'ZONE_BELOW_30') {
       const topSup = supportsBelow[0];
       const def = pickValidStop(close, [
@@ -927,17 +1009,17 @@ function evaluateStrategy(ctx) {
       stopText = `${fmt(def.price)} 元（${def.label}防守）`;
       nextAdd = close > ma45
         ? `拉回守穩 ${topSup.key}（${fmt(topSup.tick)} 元）且乖離降回 +${ADD_BIAS_CAP}% 內（約 ${fmt(addBiasPrice)} 元以下）再評估加碼至 3 成`
-        : `拉回守穩 ${topSup.key}（${fmt(topSup.tick)} 元）、乖離降回 +${ADD_BIAS_CAP}% 內，且帶量站上 45T（${fmt(ma45Tick)} 元）後再評估加碼至 3 成`;
+        : `拉回守穩 ${topSup.key}（${fmt(topSup.tick)} 元）、乖離降回 +${ADD_BIAS_CAP}% 內，且站上 45T（${fmt(ma45Tick)} 元）後再評估加碼至 3 成`;
     } else if (zone === 'ZONE_BETWEEN' && close <= ma45) {
       const dist45Pct = (((ma45 - close) / close) * 100).toFixed(1);
       const def = pickValidStop(close, [{ val: ma30, label: '30T 黃線' }, { val: low20, label: '近20日低點' }]);
       signal = 'watch'; targetLv = 1;
       title = `👀 已站上 30T，但上方仍有 45T 壓力（續抱 1 成，暫不加碼）`;
-      desc = `目前${alignText}，股價雖守住 30T（${fmt(ma30Tick)}），但尚未站上 45T（${fmt(ma45Tick)}），距離 45T 還有 ${dist45Pct}%。依紀律 1 成→3 成加碼須站上 45T，未站上前與 0 成暫不追高採同一門檻：續抱 1 成、不加碼，等帶量站穩 45T 再評估。`;
-      buyRange = `暫不加碼；等帶量站穩 45T（${fmt(ma45Tick)} 元）後再評估加碼至 3 成`;
+      desc = `目前${alignText}，股價雖守住 30T（${fmt(ma30Tick)}），但尚未站上 45T（${fmt(ma45Tick)}），距離 45T 還有 ${dist45Pct}%。依紀律 1 成→3 成加碼須站上 45T，未站上前與 0 成暫不追高採同一門檻：續抱 1 成、不加碼，等站穩 45T 再評估。`;
+      buyRange = `暫不加碼；等站穩 45T（${fmt(ma45Tick)} 元）後再評估加碼至 3 成`;
       cancelCond = `未站穩 45T（${fmt(ma45Tick)} 元）前不加碼`;
       stopText = `${fmt(def.price)} 元（${def.label}防守）`;
-      nextAdd = `帶量站穩 45T（${fmt(ma45Tick)} 元）＋30T 走平上彎＋MACD 偏多且乖離 ≤ +${ADD_BIAS_CAP}% 再加碼至 3 成`;
+      nextAdd = `站穩 45T（${fmt(ma45Tick)} 元）＋30T 走平上彎＋MACD 偏多且乖離 ≤ +${ADD_BIAS_CAP}% 再加碼至 3 成`;
     } else if (zone === 'ZONE_BETWEEN' && close > ma30 && ((resistancesAbove[0].val - close) / close) * 100 < 4) {
       const nr = resistancesAbove[0];
       const distPct = (((nr.val - close) / close) * 100).toFixed(1);
@@ -949,16 +1031,35 @@ function evaluateStrategy(ctx) {
       stopText = `${fmt(def.price)} 元（${def.label}防守）`;
       nextAdd = `帶量站穩 ${nr.key}（${fmt(nr.tick)} 元）再加碼至 3 成`;
     } else if (
+      /* 晚段把關與 0 成一致：站久漲多時 1→3 同樣是追高，等回測 30T 守住再追加 */
+      lateBlocked && close > ma45 && bias30 !== null && bias30 <= ADD_BIAS_CAP &&
+      ctx.ma30FlatOrUp === true && ctx.macdBull === true && maxCap >= 3
+    ) {
+      const topSup = supportsBelow[0];
+      const def = pickValidStop(close, [
+        ...(topSup ? [{ val: topSup.val, label: topSup.key }] : []),
+        { val: low20, label: '近20日低點' }
+      ]);
+      signal = 'watch'; targetLv = 1;
+      title = '👀 已站上三線很久（晚段），只續抱 1 成不加碼，等回測';
+      desc = `${lateReason}。雖已站上 45T 且 30T 乖離在 +${ADD_BIAS_CAP}% 內，但這是漲多後均線追上來，此時加到 3 成是追高。先續抱 1 成，等回測 30T（${fmt(ma30Tick)}）守住收紅再評估加碼。`;
+      buyRange = `暫不加碼；等回測 30T（${fmt(ma30Tick)}～${fmt(roundToTick(ma30 * 1.02, isEtf))}）守住收紅再評估加碼至 3 成`;
+      cancelCond = '未回測 30T 守住前不加碼（晚段不追高）';
+      stopText = `${fmt(def.price)} 元（${def.label}防守）`;
+      nextAdd = `回測 30T（${fmt(ma30Tick)} 元）守住收紅＋MACD 偏多再加碼至 3 成`;
+    } else if (
       /* 1→3 門檻與 0 成一致：須站上 45T，只站上 30T 續抱不加碼 */
       (zone === 'ZONE_ABOVE_ALL' || (zone === 'ZONE_BETWEEN' && close > ma45 && ((resistancesAbove[0].val - close) / close) * 100 >= 4)) &&
       bias30 !== null && bias30 <= ADD_BIAS_CAP &&
       ctx.ma30FlatOrUp === true && ctx.macdBull === true && maxCap >= 3
     ) {
+      /* 防守由近到遠：先 30T 再 45T/60T，不跳過 30T 直接守季線（風險拉太遠） */
       const plan = buildBuyPlan([
-        { val: ma60 < close ? ma60 : null, label: '60T 季線' },
         { val: ma30 < close ? ma30 : null, label: '30T 黃線' },
+        { val: ma45 < close ? ma45 : null, label: '45T 藍線' },
+        { val: ma60 < close ? ma60 : null, label: '60T 季線' },
         { val: low20, label: '近20日低點' }
-      ]);
+      ], ma30 * (1 + ADD_BIAS_CAP / 100));
       signal = 'buy'; targetLv = 3;
       title = '📈 站上 45T 轉強！加碼 2 成 → 總水位 3 成';
       desc = `股價已站上 45T（${fmt(ma45Tick)}），且 30T 走平上彎、MACD 偏多、與 30T 乖離在 +${ADD_BIAS_CAP}% 內，符合右側加碼條件。防守價設在 ${fmt(plan.stopObj.price)}（${plan.stopObj.label}）。`;
@@ -967,7 +1068,7 @@ function evaluateStrategy(ctx) {
       stopText = `${fmt(plan.stopObj.price)} 元（${plan.stopObj.label}防守）`;
       nextAdd = resistancesAbove.length
         ? `帶量站上全部三線（先突破 ${resistancesAbove[0].key} ${fmt(resistancesAbove[0].tick)} 元）＋量增（大於10日均量）且乖離 ≤ +${ADD_BIAS_CAP}% 再加碼至 5 成`
-        : `站穩全部三線＋量增（大於10日均量）且乖離 ≤ +${ADD_BIAS_CAP}% 再加碼至 5 成`;
+        : `站穩全部三線＋量增（大於10日均量）＋30T 走平上彎、乖離 ≤ +${ADD_BIAS_CAP}% 且非站久晚段（或已回測 30T 守住）再加碼至 5 成`;
       if (avgCost === 0) {
         extraNotes.push('⚠️ 未填平均成本：若你的實際均價高於現價，請勿向下攤平！');
       }
@@ -979,7 +1080,7 @@ function evaluateStrategy(ctx) {
         : `尚未同時滿足站穩 30T（${fmt(ma30Tick)}）、站上 45T（${fmt(ma45Tick)}）、30T 走平上彎與 MACD 偏多條件，續抱 1 成觀察即可（只站上 30T 不加碼）。`;
       nextAdd = close > ma45
         ? `等 30T 走平上彎＋MACD 金叉且乖離 ≤ +${ADD_BIAS_CAP}% 再加碼至 3 成`
-        : `帶量站穩 45T（${fmt(ma45Tick)} 元）＋30T 走平上彎＋MACD 金叉且乖離 ≤ +${ADD_BIAS_CAP}% 再加碼至 3 成`;
+        : `站穩 45T（${fmt(ma45Tick)} 元）＋30T 走平上彎＋MACD 金叉且乖離 ≤ +${ADD_BIAS_CAP}% 再加碼至 3 成`;
     }
   }
   // ==================== 3成 / 5成 / 8成 ====================
@@ -1001,10 +1102,11 @@ function evaluateStrategy(ctx) {
       buyRange = '禁止買進';
       stopText = `剩餘 1 成守近20日低點 ${fmt(roundToTick(low20, isEtf))} 元`;
       nextAdd = '重新站回均線之上再考慮加回';
-    } else if ((level === 5 || level === 8) && ctx.below45 >= 3 && ctx.ma30FlatOrUp === true === false) {
-      signal = 'sell'; targetLv = 3;
-      title = `🔻 連 3 日破 45T 且 30T 下彎！減碼至 3 成（賣 ${level - 3} 成）`;
-      desc = '中期趨勢轉弱，減碼降風險，剩餘 3 成退守 60T。';
+    } else if (ctx.below45 >= 3 && ctx.ma30FlatOrUp === false) {
+      /* 退守階梯補齊：3 成破 45T 也要退（原版只退 5/8 成，3 成會續抱到底） */
+      signal = 'sell'; targetLv = level === 3 ? 1 : 3;
+      title = `🔻 連 3 日破 45T 且 30T 下彎！減碼至 ${targetLv} 成（賣 ${level - targetLv} 成）`;
+      desc = '中期趨勢轉弱，減碼降風險，剩餘部位退守 60T。';
       buyRange = '禁止買進';
       stopText = `${fmt(stopObj.price)} 元（${stopObj.label}防守）`;
       nextAdd = '重新站穩 30T/45T 後再評估';
@@ -1017,13 +1119,54 @@ function evaluateStrategy(ctx) {
       buyRange = '已高檔減碼，不追高';
       stopText = `${fmt(stopObj.price)} 元（${stopObj.label}防守）`;
       nextAdd = '鎖利後維持 5 成觀察';
-    } else if (level === 5 && ctx.below30 >= 3 && ctx.macdBull === true === false) {
-      signal = 'sell'; targetLv = 3;
-      title = '🔻 連 3 日破 30T 且 MACD 死叉！減碼至 3 成（賣 2 成）';
+    } else if ((level === 5 || level === 3) && ctx.below30 >= 3 && ctx.macdBull === false) {
+      /* 退守階梯補齊：3 成破 30T＋死叉退到 1 成（原版只退 5 成） */
+      signal = 'sell'; targetLv = level === 5 ? 3 : 1;
+      title = `🔻 連 3 日破 30T 且 MACD 死叉！減碼至 ${targetLv} 成（賣 ${level - targetLv} 成）`;
       desc = '短線動能轉弱，先減碼 2 成保護獲利。';
       buyRange = '禁止買進';
       stopText = `${fmt(stopObj.price)} 元（${stopObj.label}防守）`;
       nextAdd = '重新站回 30T 且 MACD 金叉再加回';
+    }
+    // 2a. 晚段把關：3 成站久漲多同樣不追加到 5 成，等回測 30T 守住
+    else if (level === 3 && lateBlocked && zone === 'ZONE_ABOVE_ALL' && !isUnderwater && maxCap >= 5) {
+      const topSup = supportsBelow[0];
+      const def = pickValidStop(close, [
+        ...(topSup ? [{ val: topSup.val, label: topSup.key }] : []),
+        { val: low20, label: '近20日低點' }
+      ]);
+      signal = 'watch'; targetLv = 3;
+      title = '👀 已站上三線很久（晚段），只續抱 3 成不加碼，等回測';
+      desc = `${lateReason}。此時追加到 5 成是晚段追高，先續抱 3 成，等回測 30T（${fmt(ma30Tick)}）守住收紅、量增且乖離在 +${ADD_BIAS_CAP}% 內再評估加碼。`;
+      buyRange = `暫不加碼；等回測 30T（${fmt(ma30Tick)}～${fmt(roundToTick(ma30 * 1.02, isEtf))}）守住收紅再評估加碼至 5 成`;
+      cancelCond = '未回測 30T 守住前不加碼（晚段不追高）';
+      stopText = `${fmt(def.price)} 元（${def.label}防守）`;
+      nextAdd = `回測 30T（${fmt(ma30Tick)} 元）守住收紅＋量增（大於10日均量）再加碼至 5 成`;
+    }
+    // 2b. 5 成乖離過熱：不追加到 8 成（原版 5→8 沒查乖離，低點碰 30T、收盤拉高也會打滿）
+    else if (level === 5 && biasOverheat && zone !== 'ZONE_BELOW_30' && !isUnderwater) {
+      const topSup = supportsBelow[0];
+      const def = pickValidStop(close, [
+        ...(topSup ? [{ val: topSup.val, label: topSup.key }] : []),
+        { val: low20, label: '近20日低點' }
+      ]);
+      signal = 'watch'; targetLv = 5;
+      title = `👀 乖離過高（+${bias30.toFixed(1)}%），只續抱 5 成不加碼到 8 成`;
+      desc = `股價與 30T（${fmt(ma30Tick)}）乖離達 +${bias30.toFixed(1)}%，已超過加碼上限 +${ADD_BIAS_CAP}%。先續抱 5 成，等多頭排列回測 30T 有守收紅、乖離降回 +${ADD_BIAS_CAP}% 內且大盤多頭再打滿 8 成。`;
+      buyRange = `暫不加碼；等回測 30T（${fmt(ma30Tick)}）附近守住收紅且乖離降回 +${ADD_BIAS_CAP}% 內再評估`;
+      cancelCond = `乖離未降回 +${ADD_BIAS_CAP}% 內不加碼（短線過熱不追高）`;
+      stopText = `${fmt(def.price)} 元（${def.label}防守）`;
+      nextAdd = '多頭排列回測 30T 有守收紅 K，且大盤多頭（上限8成）再加碼至 8 成';
+    }
+    // 2c. 8 成停利警戒：+15% 警戒、+20% 才鎖（與停利參考線文字對齊）
+    else if (level === 8 && bias30 !== null && bias30 >= 15 && bias30 < 20) {
+      signal = 'watch'; targetLv = 8;
+      title = `👀 8 成乖離 +${bias30.toFixed(1)}% 接近停利區，警戒不追加`;
+      desc = `與 30T 正乖離已達 +${bias30.toFixed(1)}%，進入 +15%～+20% 停利警戒區：不再追加，乖離達 +20%（約 ${fmt(tp20)} 元）先鎖 3 成降至 5 成；若先連 3 日破 30T 也同樣減碼。`;
+      buyRange = '已滿倉且接近停利區，不追高';
+      cancelCond = '乖離達 +20% 或連 3 日破 30T 即減碼至 5 成';
+      stopText = `${fmt(stopObj.price)} 元（${stopObj.label}防守）`;
+      nextAdd = '已達最高水位 8 成，改專注停利線';
     }
     // 2. 乖離過熱：3 成只續抱不加碼（與 0 成不追高、1→3 上限一致）
     else if (level === 3 && biasOverheat && zone !== 'ZONE_BELOW_30' && !isUnderwater) {
@@ -1041,15 +1184,16 @@ function evaluateStrategy(ctx) {
       nextAdd = `拉回守穩 ${topSup.key}（${fmt(topSup.tick)} 元）且乖離降回 +${ADD_BIAS_CAP}% 內（約 ${fmt(addBiasPrice)} 元以下），並帶量站上全部三線再評估加碼至 5 成`;
     }
     // 3. 檢查順勢加碼（需不虧損、乖離 ≤ +8% 且不超過大盤上限）
-    else if (level === 3 && zone === 'ZONE_ABOVE_ALL' && bias30 !== null && bias30 <= ADD_BIAS_CAP && ctx.volAbove10 === true && !isUnderwater && maxCap >= 5) {
+    else if (level === 3 && zone === 'ZONE_ABOVE_ALL' && bias30 !== null && bias30 <= ADD_BIAS_CAP && ctx.volAbove10 === true && ctx.ma30FlatOrUp === true && !lateBlocked && !isUnderwater && maxCap >= 5) {
       const plan = buildBuyPlan([
+        { val: ma30 < close ? ma30 : null, label: '30T 黃線' },
         { val: ma45 < close ? ma45 : null, label: '45T 藍線' },
         { val: ma60 < close ? ma60 : null, label: '60T 季線' },
         { val: low20, label: '近20日低點' }
-      ]);
+      ], ma30 * (1 + ADD_BIAS_CAP / 100));
       signal = 'buy'; targetLv = 5;
       title = '🚀 帶量站上全部三線！加碼 2 成 → 總水位 5 成';
-      desc = '站穩所有均線且量能放大，趨勢成形，順勢擴增至 5 成。';
+      desc = '站穩所有均線、量能放大且 30T 走平上彎，趨勢成形，順勢擴增至 5 成。';
       buyRange = `${fmt(plan.buyLow)} ～ ${fmt(plan.buyHigh)} 元（限價單）`;
       cancelCond = `明早開低破 ${fmt(plan.stopObj.price)} 元或跳空逾 ${fmt(plan.chaseLimit)} 元取消`;
       stopText = `${fmt(plan.stopObj.price)} 元（${plan.stopObj.label}防守）`;
@@ -1057,12 +1201,13 @@ function evaluateStrategy(ctx) {
       if (avgCost === 0) extraNotes.push('⚠️ 未填平均成本：若實際均價高於現價，請勿向下攤平！');
     } else if (
       level === 5 && maBull && ctx.ma30FlatOrUp === true && ctx.ma45Up === true &&
-      low <= ma30 * 1.03 && close >= ma30 && close > open && !isUnderwater && maxCap >= 8
+      low <= ma30 * 1.03 && close >= ma30 && close > open &&
+      bias30 !== null && bias30 <= ADD_BIAS_CAP && !isUnderwater && maxCap >= 8
     ) {
       const plan = buildBuyPlan([
         { val: ma30 < close ? ma30 : null, label: '30T 黃線' },
         { val: ma45 < close ? ma45 : null, label: '45T 藍線' }
-      ]);
+      ], ma30 * (1 + ADD_BIAS_CAP / 100));
       signal = 'buy'; targetLv = 8;
       title = '🔥 多頭排列回測 30T 有守！加碼 3 成 → 8 成滿倉';
       desc = '主升段回測 30T 支撐收紅轉強，且大盤處多頭順風期，打滿 8 成讓獲利奔跑。';
@@ -1083,8 +1228,8 @@ function evaluateStrategy(ctx) {
         : `尚未觸發下一階加碼或減碼條件，防守點設在 ${fmt(stopObj.price)} 元（${stopObj.label}）。`;
       if (level === 8) nextAdd = '已達最高水位 8 成，不再加碼';
       else if (level === 3) nextAdd = isUnderwater
-        ? `等站回平均成本（${fmt(avgCost)} 元）以上，且站穩全部三線＋量增（大於10日均量）、乖離 ≤ +${ADD_BIAS_CAP}% 再評估加碼至 5 成`
-        : `站穩全部三線＋量增（大於10日均量）且乖離 ≤ +${ADD_BIAS_CAP}% 再加碼至 5 成`;
+        ? `等站回平均成本（${fmt(avgCost)} 元）以上，且站穩全部三線＋量增（大於10日均量）＋30T 走平上彎、乖離 ≤ +${ADD_BIAS_CAP}% 且非站久晚段（或已回測 30T 守住）再評估加碼至 5 成`
+        : `站穩全部三線＋量增（大於10日均量）＋30T 走平上彎、乖離 ≤ +${ADD_BIAS_CAP}% 且非站久晚段（或已回測 30T 守住）再加碼至 5 成`;
       else if (level === 5) nextAdd = isUnderwater
         ? `等站回平均成本（${fmt(avgCost)} 元）以上，且多頭排列回測 30T 有守收紅 K、大盤多頭（上限8成）再評估加碼至 8 成`
         : '多頭排列後回測 30T 有守收紅 K，且大盤多頭（上限8成）再加碼至 8 成';
@@ -1126,7 +1271,7 @@ function evaluateStrategy(ctx) {
     buyLow: lastPlan ? lastPlan.buyLow : null,
     buyHigh: lastPlan ? lastPlan.buyHigh : null,
     stopPrice: lastPlan ? lastPlan.stopObj.price : (stopObj ? stopObj.price : null),
-    alignText, alignClass, bias30,
+    alignText, alignClass, bias30, bias60, lateStage, daysAboveAll, ret20, ret60,
     buyRange, cancelCond, stopText, nextAdd,
     srText: `壓：${resStr} ｜ 撐：${supStr}`,
     tpText, extraNotes
@@ -1325,6 +1470,10 @@ function renderAll(){
     const vs=ctx.volAbove10===true?'量能放大（>10日均量）':(ctx.volAbove10===false?'量能未放大':'量能未知');
     $('tVol').textContent=vs+'｜20低:'+fmt(ctx.low20);
   }
+  const pctFmt=v=>(v===null||v===undefined)?'未知':((v>=0?'+':'')+v.toFixed(1)+'%');
+  $('tTrend').textContent='站上三線 '+(ctx.daysAboveAll===null||ctx.daysAboveAll===undefined?'未知':ctx.daysAboveAll+' 日')
+    +'｜近20日 '+pctFmt(ctx.ret20)+'｜近60日 '+pctFmt(ctx.ret60)
+    +'｜60T乖離 '+pctFmt(res.bias60)+(res.lateStage?'｜⚠️ 晚段（等回測不追）':'');
   const belowFmt=v=>(v===null||v===undefined)?'未知':v+' 日';
   $('tBelow').textContent='破 30T：'+belowFmt(ctx.below30)+' ｜ 破 45T：'+belowFmt(ctx.below45)+' ｜ 破 60T：'+belowFmt(ctx.below60);
 
@@ -1556,6 +1705,9 @@ function openManual(){
   $('mMacdState').value=!c?'unknown':(c.macdBull===null&&!c.oscShrink?'unknown'
     :(c.macdBull?'bull':(c.oscShrink?'shrink':'bear')));
   $('mPrevShadow').value=!c||c.prevLongShadow===null?'unknown':(c.prevLongShadow?'1':'0');
+  $('mDaysAbove').value=c&&c.daysAboveAll!=null?c.daysAboveAll:'';
+  $('mRet20').value=c&&c.ret20!=null?c.ret20.toFixed(1):'';
+  $('mRet60').value=c&&c.ret60!=null?c.ret60.toFixed(1):'';
   $('manualModal').classList.add('open');
 }
 function applyManual(){
@@ -1603,6 +1755,12 @@ function applyManual(){
   const prevLongShadow=shadowSel==='1'?true:(shadowSel==='0'?false:null);
   if(prevLongShadow===null)unknowns.push('昨收長下影線');
   if(low20===null)unknowns.push('近20日低點');
+  const daysAboveAll=has('mDaysAbove')?Math.max(0,Math.round(Number($('mDaysAbove').value))):null;
+  const ret20=has('mRet20')?Number($('mRet20').value):null;
+  const ret60=has('mRet60')?Number($('mRet60').value):null;
+  if(daysAboveAll===null)unknowns.push('站上三線天數');
+  if(ret20===null)unknowns.push('近20日漲幅');
+  if(ret60===null)unknowns.push('近60日漲幅');
   const dateStr=/^\d{4}-\d{2}-\d{2}$/.test($('mDate').value.trim())
     ?$('mDate').value.trim():new Date().toISOString().slice(0,10);
 
@@ -1621,7 +1779,7 @@ function applyManual(){
     prevLongShadow,
     todayLongShadow:ohlcGiven?(tRange>0&&(tLower/tRange)>=0.4):null,
     volLots:null,vol5Lots:null,vol10Lots:null,volAbove10,
-    below30,below45,below60,recent5:[],bars:null
+    below30,below45,below60,daysAboveAll,ret20,ret60,recent5:[],bars:null
   };
   $('manualModal').classList.remove('open');
   renderAll();
@@ -1646,7 +1804,7 @@ function buildCleanExportHtml(){
   setText('curLvTxt','0成');setText('tarLvTxt','0成');
   setText('cmdTitle','正在取得盤後日線…');
   setText('cmdDesc','若連線失敗，可改用上方「手動輸入」填看盤數據。');
-  ['rkBuy','rkCancel','rkStop','rkAdd','rkSR','rkTp','tMa30','tMa45','tMa60','tWk','tMacd','tVol','tBelow']
+  ['rkBuy','rkCancel','rkStop','rkAdd','rkSR','rkTp','tMa30','tMa45','tMa60','tWk','tMacd','tVol','tBelow','tTrend']
     .forEach(id=>setText(id,'—'));
   setText('rkStopLabel','買進後停損價');setText('chartRange','—');
   setText('chartNote','盤後日線，最近 120 個交易日；紅漲綠跌，下方為成交量。');
